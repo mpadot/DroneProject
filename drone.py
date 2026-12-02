@@ -13,6 +13,7 @@ import csv  # For saving flight results
 from pathlib import Path
 
 from data_pipeline import TelemetryLogger, sample_from_drone, unique_csv_path
+from kafka_producer import TelemetryProducer, reading_from_sample
 from s3_upload import upload_csv_files_to_s3
 
 # --- Flight States ---
@@ -160,13 +161,14 @@ def _close_telemetry_logger(logger):
     return logger
 
 
-def start_flight(drone_obj, pilot_name):
+def start_flight(drone_obj, pilot_name, kafka_producer=None):
     """
     This function contains the entire flight loop.
     It blocks the main program until the flight is over (land, practice, or crash).
     Returns (flight_stats, deferred_telemetry_logger).
     flight_stats is set only for a competition landing; otherwise None.
     Telemetry is held in memory until the competition is ended from the menu.
+    While airborne, kafka_producer publishes the six milestone-2 fields at 2 Hz.
     """
     print(f"\n--- Starting Flight for {pilot_name} ---")
     print("CONTROLS: L1(Takeoff) | R1(Comp. Land) | R2(Prac. Land) | L2(Emergency)")
@@ -179,6 +181,7 @@ def start_flight(drone_obj, pilot_name):
     controller_flight = False
     landing_already_complete = False
     logger = None
+    kafka_before = kafka_producer.sent_count if kafka_producer is not None else 0
 
     try:
         while True:
@@ -256,13 +259,18 @@ def start_flight(drone_obj, pilot_name):
                 }
                 flight_data_list.append(data_point)
 
+                sample = sample_from_drone(drone_obj)
                 if logger is not None:
-                    logger.log_sample(sample_from_drone(drone_obj))
+                    logger.log_sample(sample)
+                if kafka_producer is not None:
+                    kafka_producer.send_if_due(reading_from_sample(sample))
 
                 # 5. Output live data
                 telem_count = logger.sample_count if logger is not None else 0
+                kafka_count = kafka_producer.sent_count if kafka_producer is not None else 0
+                kafka_label = f" | Kafka: {kafka_count - kafka_before}" if kafka_producer is not None else ""
                 print(f"FLYING | Pilot: {pilot_name} | Time: {relative_time:5.1f}s | "
-                      f"Points: {len(flight_data_list)} | CSV: {telem_count}", end='\r')
+                      f"Points: {len(flight_data_list)} | CSV: {telem_count}{kafka_label}", end='\r')
 
             elif current_state == STATE_IDLE:
                 print(f"IDLE: {pilot_name}, take off with the controller or press L1...", end='\r')
@@ -313,6 +321,9 @@ def start_flight(drone_obj, pilot_name):
         # Crash / Ctrl+C: still flush whatever telemetry was written.
         if logger is not None:
             _close_telemetry_logger(logger)
+        if kafka_producer is not None:
+            published = kafka_producer.sent_count - kafka_before
+            print(f"Published {published} telemetry message(s) to {kafka_producer.topic}.")
 
 
 # --- Main Program ---
@@ -321,8 +332,18 @@ def main():
     flight_history = FlightHistory()  # This is our linked list
     pending_telemetry = []
     csv_files_to_upload = []
+    kafka_producer = TelemetryProducer()
 
     try:
+        try:
+            kafka_producer.connect()
+            print(f"Kafka producer ready at {kafka_producer.bootstrap_servers} "
+                  f"topic {kafka_producer.topic}.")
+        except Exception as kafka_error:
+            print(f"Kafka unavailable ({kafka_error}). Flight will continue without streaming.")
+            kafka_producer.close()
+            kafka_producer = None
+
         print("Pairing drone...")
         drone.pair()
         print("Drone paired!")
@@ -341,7 +362,7 @@ def main():
                     continue
 
                 # This function will block until the flight is over
-                flight_stats, telemetry_logger = start_flight(drone, pilot_name)
+                flight_stats, telemetry_logger = start_flight(drone, pilot_name, kafka_producer)
 
                 if flight_stats:
                     flight_history.append(flight_stats)
@@ -382,6 +403,8 @@ def main():
     finally:
         # This ensures the drone lands and disconnects safely
         print("\nClosing connection...")
+        if kafka_producer is not None:
+            kafka_producer.close()
         drone.land()
         drone.close()
 
