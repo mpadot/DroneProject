@@ -1,58 +1,25 @@
-Known issues (updated 2026-12-02, after fahadBranch was merged into moesbranch)
+Known issues (updated 2026-12-02)
 
-STILL OPEN
+FIXED IN THIS UPDATE
 
-1. Missing heights (999.9) are averaged in
-   The height sensor appears to log 999.9 when it has no reading. This is 41-80%
-   of readings in flights 3-8, 16% in flight 9 and 2% in flight 10.
-   kafka_producer.py sends it unchanged, and spark_streaming.py only removes NaN
-   and infinite values, so 999.9 goes into avg_height. Verification fails a
-   window whose average is above 300 cm, but a window with only a few 999.9
-   readings still looks normal (one of 20 adds about 48 cm). The true average
-   cannot be recovered afterwards. Fix in spark_streaming.py: treat height
-   999.9 as null before averaging.
+- Invalid height sentinel 999.9 is converted to null before averaging.
+- Yaw is averaged circularly so windows crossing +/-180 degrees remain correct.
+- The producer sends an all-null shutdown marker to advance Spark's watermark;
+  Spark filters the marker-only window, so the final flight windows can be written.
+- Fresh Spark queries start at latest Kafka offsets to avoid replaying old messages.
+  Existing checkpoints still resume from their stored offsets; start each test with
+  a fresh checkpoint when a clean run is needed.
+- Spark 4.3.0, Scala 2.13 connector settings, dependencies, and run instructions
+  are now aligned.
+- The actual `checkpoints/` folder and generated Part C output are ignored by git.
+- `README_SPARK.md` now points to the existing `requirements.txt`.
 
-2. Yaw is averaged incorrectly near +/-180 degrees
-   spark_streaming.py takes a plain average of yaw, so a window crossing +/-180
-   is wrong (179 and -179 average to 0). Flights 4, 5 and 9 cross it.
-   Fix: use a circular average, from the averages of sin(yaw) and cos(yaw).
+STILL OPEN / DATA CAVEATS
 
-3. The last windows of each flight are never written
-   spark_streaming.py uses a 10-second watermark in append mode. A window is
-   written only after a later reading arrives, so when the producer stops, the
-   last one or two windows (about 10-20 seconds) are lost. Verification cannot
-   detect this.
-
-4. Old Kafka messages mix into a new run
-   spark_streaming.py reads from the earliest offset. If the Kafka container
-   still holds an earlier test's messages, they are added to the output.
-   RUN_INSTRUCTIONS.md works around this with docker compose down before each
-   test.
-
-5. Spark checkpoints are not ignored by git
-   spark_streaming.py writes to checkpoints/, but .gitignore lists
-   checkpoint_dir/, so checkpoint files show up as untracked.
-
-6. README_SPARK.md refers to requirements-spark.txt, which does not exist
-   pyspark==3.5.8 is in requirements.txt instead.
-
-7. Flights 11 and 12 are simulated
-   Their readings match simulate_sample() in data_pipeline.py. Do not present
-   them as real flights.
-
-8. Two flight files had the same name
-   Miles and Fahad each saved a different flight as testData/flight_13.csv
-   and testData/flight_results_12.csv. Miles's versions kept those names, and
-   Fahad's were saved as flight_21.csv and flight_results_14.csv.
-
-9. Spark has not been run end to end
-   Part C has been tested on a fake aggregated_telemetry folder with Spark's
-   real column names, not on real Spark output.
-
-FIXED
-
-- Kafka code pushed: kafka_producer.py publishes height, pitch, roll, yaw,
-  battery and timestamp (epoch seconds) to drone_telemetry at 2 Hz.
-- Spark job pushed: spark_streaming.py writes 10-second averages as CSV with
-  headers. Part C now uses its column names.
-- pandas and matplotlib added to requirements.txt.
+1. Flights 11 and 12 are simulated. Their readings match simulate_sample() in
+   data_pipeline.py; do not present them as real flights.
+2. Two historical flight files had duplicate names. Miles's versions kept
+   `flight_13.csv` and `flight_results_12.csv`; Fahad's copies were saved as
+   `flight_21.csv` and `flight_results_14.csv`.
+3. The complete pipeline has not yet been verified end to end with a real Kafka
+   flight and real Spark output. No hardware flight was run as part of this update.

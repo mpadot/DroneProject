@@ -9,7 +9,7 @@ your copy of this repo, for example `C:\Users\you\DroneProject`.
 | Kafka broker | `localhost:9092`, started with `docker-compose.yml` (Kafka 3.9.0) |
 | Topic | `drone_telemetry` |
 | Producer | `drone.py` (real flight) or `kafka_producer.py` |
-| Spark job | `spark_streaming.py` (Spark 3.5.8, Scala 2.12) |
+| Spark job | `spark_streaming.py` (Spark 4.3.0, Scala 2.13) |
 | Spark windows | 10 seconds, no overlap, 10-second watermark |
 | Spark output | `aggregated_telemetry\` (CSV with headers) |
 | Spark checkpoints | `checkpoints\aggregated_telemetry\` |
@@ -45,10 +45,9 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 ## Before each test
 
-1. Clear out the last test. Spark reads every message still in Kafka
-   (`startingOffsets` is `earliest`) and adds to the existing output, so old
-   flights would mix into this one. Recreating the Kafka container deletes its
-   messages:
+1. Start each test with a fresh Kafka container and Spark checkpoint. New
+   queries start at the latest Kafka offsets; an existing Spark checkpoint
+   resumes its prior offsets. Recreating the Kafka container clears its messages:
    ```powershell
    docker compose down
    ```
@@ -86,7 +85,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 2. Start Spark from the project folder and leave it running. The first run
    downloads the Kafka connector, so it needs internet access:
    ```powershell
-   spark-submit --master "local[2]" --driver-memory 1g --packages "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8" spark_streaming.py
+   spark-submit --master "local[2]" --driver-memory 1g --packages "org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0" spark_streaming.py
    ```
 3. Wait until it prints `Reading drone_telemetry from localhost:9092`.
 
@@ -114,9 +113,8 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 ## After the flight
 
-1. Wait about 10 seconds for Spark to write what it can. The **last one or two
-   windows will not be written**, because Spark only finishes a window when a
-   later reading arrives. This is expected; see `issues.txt`.
+1. Wait about 5 seconds for Spark to process the producer's shutdown marker,
+   which advances the event-time watermark and lets Spark write the final windows.
 2. Press Ctrl+C in Terminal 2 to stop Spark, then stop Kafka:
    ```powershell
    docker compose down
@@ -139,8 +137,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 - Verification reports `0 FAIL`, and you have read every warning.
 - All five plots exist and match what the drone did.
-- The windows cover the flight, apart from the last one or two. Verification
-  cannot detect windows missing from the start or end of a flight.
+- The windows cover the flight, including the final windows flushed by the shutdown
+  marker. Verification cannot detect windows missing from the start of a flight.
 
-A height failure such as `height value(s) outside 0 to 300` usually means `999.9`
-readings were averaged in. See `issues.txt`.
+If a run reports missing windows or unexpected values, check `issues.txt` and compare the Kafka, Spark, and checkpoint state.

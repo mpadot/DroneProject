@@ -162,6 +162,7 @@ class TelemetryProducer:
         self._producer = producer
         self._owns_producer = producer is None
         self._last_sent_at: float | None = None
+        self._last_event_timestamp: float | None = None
         self.sent_count = 0
         self.error_count = 0
 
@@ -191,8 +192,11 @@ class TelemetryProducer:
         if self._producer is None:
             raise RuntimeError("Call connect() before send().")
         payload = {field: reading.get(field) for field in FIELDS}
+        event_timestamp = _as_float(payload.get("timestamp"))
         try:
             future = self._producer.send(self.topic, payload)
+            if event_timestamp is not None:
+                self._last_event_timestamp = event_timestamp
             errback = getattr(future, "add_errback", None)
             if callable(errback):
                 errback(self._on_send_error)
@@ -223,6 +227,19 @@ class TelemetryProducer:
         self._producer = None
         if producer is None or not self._owns_producer:
             return
+        # Advance Spark's event-time watermark so append-mode windows at the
+        # end of a flight can be emitted. The all-null sensor values are
+        # ignored by avg(), and Spark filters the marker-only window.
+        if self._last_event_timestamp is not None:
+            marker = {field: None for field in FIELDS}
+            marker["timestamp"] = max(time.time(), self._last_event_timestamp) + 20.0
+            try:
+                future = producer.send(self.topic, marker)
+                errback = getattr(future, "add_errback", None)
+                if callable(errback):
+                    errback(self._on_send_error)
+            except Exception as exc:
+                self._note_error(exc)
         try:
             producer.flush(timeout=5)
         except Exception as exc:
