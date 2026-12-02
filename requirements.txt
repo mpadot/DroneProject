@@ -2,3 +2,5 @@ codrone-edu>=1.8.0
 boto3>=1.35.0
 kafka-python>=2.0.2
 pyspark==3.5.8
+pandas==3.1.1
+matplotlib
