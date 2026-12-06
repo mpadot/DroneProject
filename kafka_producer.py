@@ -162,7 +162,6 @@ class TelemetryProducer:
         self._producer = producer
         self._owns_producer = producer is None
         self._last_sent_at: float | None = None
-        self._last_event_timestamp: float | None = None
         self.sent_count = 0
         self.error_count = 0
 
@@ -195,8 +194,6 @@ class TelemetryProducer:
         event_timestamp = _as_float(payload.get("timestamp"))
         try:
             future = self._producer.send(self.topic, payload)
-            if event_timestamp is not None:
-                self._last_event_timestamp = event_timestamp
             errback = getattr(future, "add_errback", None)
             if callable(errback):
                 errback(self._on_send_error)
@@ -227,19 +224,6 @@ class TelemetryProducer:
         self._producer = None
         if producer is None or not self._owns_producer:
             return
-        # Advance Spark's event-time watermark so append-mode windows at the
-        # end of a flight can be emitted. The all-null sensor values are
-        # ignored by avg(), and Spark filters the marker-only window.
-        if self._last_event_timestamp is not None:
-            marker = {field: None for field in FIELDS}
-            marker["timestamp"] = max(time.time(), self._last_event_timestamp) + 20.0
-            try:
-                future = producer.send(self.topic, marker)
-                errback = getattr(future, "add_errback", None)
-                if callable(errback):
-                    errback(self._on_send_error)
-            except Exception as exc:
-                self._note_error(exc)
         try:
             producer.flush(timeout=5)
         except Exception as exc:
@@ -335,8 +319,11 @@ def main() -> None:
         producer.connect()
         print(f"Connected to {producer.bootstrap_servers}. Publishing to {producer.topic} at {args.hz:g} Hz.")
         if args.simulate:
-            print(f"Simulated flight for {args.seconds:g}s. Start Spark before this if you want live aggregates.")
-            stream_readings(producer, seconds=args.seconds, hz=args.hz, simulate=True)
+            print(f"Simulated flight for {args.seconds:g}s at {args.hz:g} Hz. Start Spark before this to save every reading.")
+            started = time.monotonic()
+            count = stream_readings(producer, seconds=args.seconds, hz=args.hz, simulate=True)
+            elapsed = time.monotonic() - started
+            print(f"Simulation complete: {count} readings in {elapsed:.1f}s ({count / elapsed:.2f} Hz; target {args.hz:g} Hz).")
         else:
             from codrone_edu.drone import Drone
 

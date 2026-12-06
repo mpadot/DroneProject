@@ -9,6 +9,13 @@ Keep these files in the team's project folder.
 python -m pip install -r requirements.txt
 ```
 
+## Output
+
+Spark writes one CSV row for each Kafka telemetry message to `telemetry_readings/`.
+The producer targets 2 readings per second. Spark does not average readings into
+10-second windows. Part C combines those rows, checks their cadence and values,
+and plots the individual samples.
+
 ## Run
 
 Start the team's Kafka broker:

@@ -5,6 +5,7 @@ data/
 .venv/
 venv/
 aggregated_telemetry/
+telemetry_readings/
 checkpoint_dir/
 checkpoints/
 part_c/output/

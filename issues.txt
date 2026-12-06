@@ -1,25 +1,21 @@
-Known issues (updated 2026-12-02)
+Known issues (updated 2026-12-06)
 
-FIXED IN THIS UPDATE
+- Spark writes each Kafka telemetry message as one CSV row. The producer targets
+  2 readings per second. The pipeline does not calculate 10-second averages.
+- Part C combines raw rows, checks duplicate timestamps, cadence, and sensor
+  ranges, then plots each reading.
+- Fresh Spark queries start at latest Kafka offsets. Existing checkpoints resume
+  their stored offsets; move old output and checkpoints aside for a clean run.
+- The producer no longer sends a synthetic shutdown marker, so exported data
+  contains only actual telemetry readings.
+- A fresh 60-second simulated Kafka -> Spark -> Part C run on 2026-12-06
+  delivered all 120 readings, verified at 2.00 Hz, and generated all five plots.
+  No real hardware flight was run as part of this check.
 
-- Invalid height sentinel 999.9 is converted to null before averaging.
-- Yaw is averaged circularly so windows crossing +/-180 degrees remain correct.
-- The producer sends an all-null shutdown marker to advance Spark's watermark;
-  Spark filters the marker-only window, so the final flight windows can be written.
-- Fresh Spark queries start at latest Kafka offsets to avoid replaying old messages.
-  Existing checkpoints still resume from their stored offsets; start each test with
-  a fresh checkpoint when a clean run is needed.
-- Spark 4.3.0, Scala 2.13 connector settings, dependencies, and run instructions
-  are now aligned.
-- The actual `checkpoints/` folder and generated Part C output are ignored by git.
-- `README_SPARK.md` now points to the existing `requirements.txt`.
-
-STILL OPEN / DATA CAVEATS
+DATA CAVEATS
 
 1. Flights 11 and 12 are simulated. Their readings match simulate_sample() in
    data_pipeline.py; do not present them as real flights.
 2. Two historical flight files had duplicate names. Miles's versions kept
-   `flight_13.csv` and `flight_results_12.csv`; Fahad's copies were saved as
-   `flight_21.csv` and `flight_results_14.csv`.
-3. The complete pipeline has not yet been verified end to end with a real Kafka
-   flight and real Spark output. No hardware flight was run as part of this update.
+   flight_13.csv and flight_results_12.csv; Fahad's copies were saved as
+   flight_21.csv and flight_results_14.csv.

@@ -1,4 +1,4 @@
-"""Part C, step 1: combine Spark's windowed CSV part files into one sorted CSV.
+"""Part C, step 1: combine Spark's raw reading CSV part files into one sorted CSV.
 
 Usage:
     python part_c/combine_windows.py SPARK_OUTPUT_FOLDER [--time-column NAME]
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-TIME_COLUMNS = ["start_time", "window_start", "window.start", "start", "window_start_time", "window_time"]
+TIME_COLUMNS = ["timestamp", "start_time", "window_start", "window.start", "start", "window_start_time", "window_time"]
 DEFAULT_OUTPUT = Path(__file__).resolve().parent / "output" / "combined.csv"
 
 
@@ -75,7 +75,7 @@ def combine(folder, time_column=None):
         time_column = next((c for c in TIME_COLUMNS if c in data.columns), None)
     if time_column not in data.columns:
         raise ValueError(
-            f"No window time column found in {list(data.columns)}. "
+            f"No timestamp column found in {list(data.columns)}. "
             "Use --time-column, and check that Spark wrote headers."
         )
 
@@ -90,9 +90,9 @@ def combine(folder, time_column=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Combine Spark window CSVs.")
+    parser = argparse.ArgumentParser(description="Combine Spark telemetry CSVs.")
     parser.add_argument("folder", type=Path, help="Spark output folder")
-    parser.add_argument("--time-column", help="window start column (default: detect)")
+    parser.add_argument("--time-column", help="timestamp column (default: detect)")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
     try:

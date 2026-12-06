@@ -10,9 +10,8 @@ your copy of this repo, for example `C:\Users\you\DroneProject`.
 | Topic | `drone_telemetry` |
 | Producer | `drone.py` (real flight) or `kafka_producer.py` |
 | Spark job | `spark_streaming.py` (Spark 4.3.0, Scala 2.13) |
-| Spark windows | 10 seconds, no overlap, 10-second watermark |
-| Spark output | `aggregated_telemetry\` (CSV with headers) |
-| Spark checkpoints | `checkpoints\aggregated_telemetry\` |
+| Spark output | `telemetry_readings\` (one CSV row per Kafka reading; target 2 Hz) |
+| Spark checkpoint | `checkpoints\telemetry_readings\` |
 
 ## One-time setup
 
@@ -54,7 +53,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 2. Move the old Spark output and checkpoints aside (nothing is deleted):
    ```powershell
    $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
-   if (Test-Path aggregated_telemetry) { Rename-Item aggregated_telemetry "aggregated_telemetry_$stamp" }
+   if (Test-Path telemetry_readings) { Rename-Item telemetry_readings "telemetry_readings_$stamp" }
    if (Test-Path checkpoints) { Rename-Item checkpoints "checkpoints_$stamp" }
    ```
 3. Charge the drone, clear the flight area, and pair the controller.
@@ -113,8 +112,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 ## After the flight
 
-1. Wait about 5 seconds for Spark to process the producer's shutdown marker,
-   which advances the event-time watermark and lets Spark write the final windows.
+1. Wait about 5 seconds for Spark to write the last micro-batch of readings.
 2. Press Ctrl+C in Terminal 2 to stop Spark, then stop Kafka:
    ```powershell
    docker compose down
@@ -124,7 +122,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 1. Combine, verify and plot:
    ```powershell
-   python part_c/combine_windows.py aggregated_telemetry
+   python part_c/combine_windows.py telemetry_readings
    python part_c/verify_windows.py
    python part_c/make_plots.py
    ```
@@ -137,7 +135,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 - Verification reports `0 FAIL`, and you have read every warning.
 - All five plots exist and match what the drone did.
-- The windows cover the flight, including the final windows flushed by the shutdown
-  marker. Verification cannot detect windows missing from the start of a flight.
+- The CSV contains individual readings near 2 Hz, and the five plots show those readings.
+  Verification checks timestamp cadence, duplicate timestamps, and sensor ranges.
 
-If a run reports missing windows or unexpected values, check `issues.txt` and compare the Kafka, Spark, and checkpoint state.
+If a run reports missing readings or unexpected values, check `issues.txt` and compare the Kafka, Spark, and checkpoint state.

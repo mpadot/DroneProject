@@ -1,10 +1,10 @@
-"""Part C, step 3: check that the windowed data looks reasonable.
+"""Part C, step 3: check raw telemetry readings and their 2 Hz cadence.
 
 Usage:
     python part_c/verify_windows.py                  (part_c/output/combined.csv)
     python part_c/verify_windows.py FILE [FILE ...]
 
-Column names and raw/Spark mode come from the config block in make_plots.py.
+Column names are mapped in make_plots.py.
 Exits with code 1 if any file fails.
 """
 import argparse
@@ -16,8 +16,8 @@ import make_plots as plots
 # ---------------------------------------------------------------------------
 # CONFIG
 # ---------------------------------------------------------------------------
-STEP_SECONDS = 10  # spark_streaming.py: 10 s tumbling windows (no slide).
-TOLERANCE_SECONDS = 0.001
+TARGET_HZ = 2.0
+MAX_GAP_SECONDS = 0.75
 RANGES = {         # Allowed (low, high) for each value.
     "height": (0, 300),
     "battery": (0, 100),
@@ -30,38 +30,51 @@ SIMULATED = {"flight_11", "flight_12"}  # Made by simulate_sample(), not flown.
 
 
 def verify(path):
-    """Return (row count, window count, failures, warnings)."""
+    """Check each continuous recording run independently for the target cadence."""
     data = plots.load(path)
-    raw_mode = plots.WINDOW_SECONDS is not None
     failures, warnings = [], []
 
-    # Raw logs are grouped into windows here, so duplicates are repeated readings.
+    # Earlier versions added an empty shutdown marker to flush Spark windows.
+    # It has no sensor readings and is not a real sample; ignore it for cadence.
+    empty_markers = data[list(plots.VALUES)].isna().all(axis=1)
+    marker_count = int(empty_markers.sum())
+    if marker_count:
+        data = data.loc[~empty_markers].copy()
+        warnings.append(f"ignored {marker_count} empty shutdown marker(s) from an older run")
+    if data.empty:
+        return 0, 0.0, 0, ["no sensor readings to verify"], []
+
     duplicates = int(data["seconds"].duplicated().sum())
     if duplicates:
-        what = "timestamp(s)" if raw_mode else "window start(s)"
-        failures.append(f"{duplicates} duplicate {what}")
+        failures.append(f"{duplicates} duplicate reading timestamp(s)")
 
-    if raw_mode:
-        data["window"] = (data["seconds"] // STEP_SECONDS).astype(int)
-    else:
-        data["window"] = (data["seconds"] / STEP_SECONDS).round().astype(int)
-        offset = (data["seconds"] - data["window"] * STEP_SECONDS).abs()
-        misaligned = int((offset > TOLERANCE_SECONDS).sum())
-        if misaligned:
-            failures.append(f"{misaligned} window start(s) not on a {STEP_SECONDS} s step")
-        if "end" in data:
-            length = (data["end"] - data["time"]).dt.total_seconds()
-            wrong = int(((length - STEP_SECONDS).abs() > TOLERANCE_SECONDS).sum())
-            if wrong:
-                failures.append(f"{wrong} window(s) not {STEP_SECONDS} s long "
-                                f"(found {length.min():g} to {length.max():g} s)")
+    # A long pause means these rows came from separate flights/test runs. Do
+    # not count the downtime between runs against the 2 Hz sampling rate.
+    intervals = data["seconds"].diff()
+    run_ids = intervals.gt(MAX_GAP_SECONDS).cumsum()
+    rates = []
+    for _, run in data.groupby(run_ids, sort=False):
+        if len(run) < 2:
+            warnings.append("one recording run has fewer than two readings")
+            continue
+        run_intervals = run["seconds"].diff().dropna()
+        if (run_intervals <= 0).any():
+            failures.append("reading timestamps are not strictly increasing within a run")
+            continue
+        elapsed = run["seconds"].iloc[-1] - run["seconds"].iloc[0]
+        rate = (len(run) - 1) / elapsed if elapsed > 0 else 0.0
+        rates.append(rate)
+        if rate < TARGET_HZ * 0.9:
+            failures.append(f"observed {rate:.2f} readings/s in a recording run; expected about {TARGET_HZ:g}")
 
-    present = set(data["window"])
-    missing = [n for n in range(max(present) + 1) if n not in present]
-    if missing:
-        shown = ", ".join(f"{n * STEP_SECONDS:g}s" for n in missing[:5])
-        more = ", ..." if len(missing) > 5 else ""
-        failures.append(f"{len(missing)} missing window(s) at {shown}{more}")
+    observed = sum(len(run) - 1 for _, run in data.groupby(run_ids, sort=False) if len(run) > 1)
+    elapsed = sum(
+        run["seconds"].iloc[-1] - run["seconds"].iloc[0]
+        for _, run in data.groupby(run_ids, sort=False) if len(run) > 1
+    )
+    rate = observed / elapsed if elapsed > 0 else 0.0
+    if not rates:
+        failures.append("at least one run needs two timestamped readings to check 2 Hz")
 
     for key, (low, high) in RANGES.items():
         values = data[key].dropna()
@@ -69,34 +82,29 @@ def verify(path):
         if len(bad):
             failures.append(f"{len(bad)} {key} value(s) outside {low} to {high} "
                             f"(found {bad.min():g} to {bad.max():g})")
-        empty = int((data.groupby("window")[key].count() == 0).sum())
-        if empty == len(present):
+        if values.empty:
             failures.append(f"no {key} values at all")
-        elif empty:
-            warnings.append(f"{empty} of {len(present)} windows have no {key}")
-
-    lost = int(data["height"].isna().sum())
-    if lost and raw_mode:
-        warnings.append(f"{lost} of {len(data)} height readings missing")
-    return len(data), len(present), failures, warnings
+        elif len(values) < len(data):
+            warnings.append(f"{len(data) - len(values)} of {len(data)} {key} readings missing")
+    return len(data), rate, len(rates), failures, warnings
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify the windowed data.")
+    parser = argparse.ArgumentParser(description="Verify raw telemetry readings.")
     parser.add_argument("files", nargs="*", type=Path, help=f"default: {plots.DEFAULT_INPUT}")
     files = parser.parse_args().files or [plots.DEFAULT_INPUT]
 
     counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
     simulated = []
-    print(f"Verification ({STEP_SECONDS} s windows)")
+    print(f"Verification (raw readings, target {TARGET_HZ:g} Hz)")
     for path in files:
         tag = ""
         if path.stem in SIMULATED:
             simulated.append(path.stem)
             tag = " [SIMULATED]"
         try:
-            rows, windows, failures, warnings = verify(path)
-            size = f"{rows} rows, {windows} windows"
+            rows, rate, runs, failures, warnings = verify(path)
+            size = f"{rows} readings across {runs} run(s), {rate:.2f} Hz"
         except (OSError, ValueError) as error:
             size, failures, warnings = "not checked", [str(error)], []
         status = "FAIL" if failures else "WARN" if warnings else "PASS"
